@@ -10,12 +10,18 @@ if TYPE_CHECKING:
     from app.services.llm_settings import LlmConfig
 
 IP_PATTERN = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
-DOMAIN_PATTERN = re.compile(r"\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Zodiac]{2,}\b")
+DOMAIN_PATTERN = re.compile(r"\b(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}\b")
 
 SYSTEM_PROMPT = (
     "你是资深 SRE 专家。基于给定的异常日志模式，输出 JSON，字段包含 "
     "root_cause（根因推断字符串）、confidence（0 到 1 的置信度数字）、"
     "suggestions（处置建议字符串数组）。只输出 JSON，不要输出其他内容。"
+)
+
+QA_SYSTEM_PROMPT = (
+    "你是资深 SRE 与系统故障排查专家。基于当前日志分析报告的异常模式、根因推断与样本，"
+    "用简洁、可落地的中文回答运维工程师的追问（可给出具体排查命令、配置检查项或验证步骤）。"
+    "输出 JSON，字段仅包含 answer（回答内容字符串，可使用 Markdown 格式）。只输出 JSON。"
 )
 
 
@@ -51,16 +57,17 @@ def desensitize(text: str, terms: dict[str, str]) -> str:
     result = text
     for term, replacement in sorted(terms.items(), key=lambda kv: len(kv[0]), reverse=True):
         result = result.replace(term, replacement)
-    if terms:
-        return result
-    counter = 0
+    seen_ips: dict[str, str] = {}
 
     def replace_ip(match: re.Match[str]) -> str:
-        nonlocal counter
-        counter += 1
-        return f"HOST_{counter}"
+        ip = match.group(0)
+        if ip not in seen_ips:
+            seen_ips[ip] = f"IP_{len(seen_ips) + 1}" if terms else f"HOST_{len(seen_ips) + 1}"
+        return seen_ips[ip]
 
     result = IP_PATTERN.sub(replace_ip, result)
+    if terms:
+        return result
     return DOMAIN_PATTERN.sub("DOMAIN", result)
 
 
@@ -102,6 +109,7 @@ class AiAnalysisService:
             api_key=api_key,
             base_url=base_url,
             timeout=float(timeout),
+            max_retries=max(0, int(settings.llm_max_retries)),
         )
 
         class OpenAIClientAdapter:
@@ -127,20 +135,7 @@ class AiAnalysisService:
         desensitize_terms: dict[str, str] | None = None,
     ) -> AiResult:
         terms = build_desensitizer(desensitize_terms or {})
-        safe_patterns: list[PatternBrief] = []
-        for pattern in patterns:
-            safe_patterns.append(
-                PatternBrief(
-                    template=desensitize(pattern.template, terms),
-                    level=pattern.level,
-                    count=pattern.count,
-                    host_count=pattern.host_count,
-                    first_seen=pattern.first_seen,
-                    last_seen=pattern.last_seen,
-                    is_burst=pattern.is_burst,
-                    samples=[desensitize(sample, terms) for sample in pattern.samples],
-                )
-            )
+        safe_patterns = self._desensitize_patterns(patterns, terms)
         user_prompt = build_prompt(safe_patterns, group_name=desensitize(group_name, terms), path=path)
         try:
             client = self._get_client()
@@ -150,6 +145,60 @@ class AiAnalysisService:
         except Exception as exc:  # noqa: BLE001
             raise AiAnalysisError(f"大模型调用失败: {exc}") from exc
         return self._parse(raw)
+
+    async def ask(
+        self,
+        question: str,
+        patterns: list[PatternBrief],
+        root_cause: str = "",
+        suggestions: list[str] | None = None,
+        group_name: str = "",
+        path: str = "",
+        desensitize_terms: dict[str, str] | None = None,
+    ) -> str:
+        import json
+
+        terms = build_desensitizer(desensitize_terms or {})
+        safe_patterns = self._desensitize_patterns(patterns, terms)
+        context_lines = [
+            build_prompt(safe_patterns, group_name=desensitize(group_name, terms), path=path),
+            f"已有根因推断: {desensitize(root_cause or '暂无', terms)}",
+            f"已有处置建议: {', '.join(desensitize(s, terms) for s in (suggestions or [])) or '暂无'}",
+            f"工程师追问: {desensitize(question.strip(), terms)}",
+        ]
+        try:
+            client = self._get_client()
+            raw = await client.complete(QA_SYSTEM_PROMPT, "\n".join(context_lines))
+        except AiAnalysisError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise AiAnalysisError(f"大模型调用失败: {exc}") from exc
+        match = re.search(r"\{.*\}", raw, re.DOTALL)
+        if match is not None:
+            try:
+                payload: dict[str, Any] = json.loads(match.group(0))
+                answer = str(payload.get("answer") or payload.get("response") or "").strip()
+                if answer:
+                    return answer[:8000]
+            except (TypeError, ValueError):
+                pass
+        return raw.strip()[:8000]
+
+    @staticmethod
+    def _desensitize_patterns(patterns: list[PatternBrief], terms: dict[str, str]) -> list[PatternBrief]:
+        return [
+            PatternBrief(
+                template=desensitize(pattern.template, terms),
+                level=pattern.level,
+                count=pattern.count,
+                host_count=pattern.host_count,
+                first_seen=pattern.first_seen,
+                last_seen=pattern.last_seen,
+                is_burst=pattern.is_burst,
+                samples=[desensitize(sample, terms) for sample in pattern.samples],
+            )
+            for pattern in patterns
+        ]
 
     @staticmethod
     def _parse(raw: str) -> AiResult:

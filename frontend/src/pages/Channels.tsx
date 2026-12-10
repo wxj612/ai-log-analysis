@@ -1,9 +1,11 @@
 import { useState } from 'react';
-import { Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, message } from 'antd';
+import { useNavigate } from 'react-router-dom';
+import { Button, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, message } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { useChannelMutations, useHostGroups, useChannels } from '../api/hooks';
+import { useAlertRecords, useChannelMutations, useChannels, useHostGroups } from '../api/hooks';
 import { errorMessage } from '../api/client';
-import type { NotificationChannel, NotificationChannelCreate } from '../api/types';
+import { formatTime } from '../utils/format';
+import type { AlertRecord, NotificationChannel, NotificationChannelCreate } from '../api/types';
 
 interface ChannelFormValues extends NotificationChannelCreate {
   config_text?: string;
@@ -12,12 +14,14 @@ interface ChannelFormValues extends NotificationChannelCreate {
 const KIND_OPTIONS = [
   { value: 'dingtalk', label: '钉钉' },
   { value: 'feishu', label: '飞书' },
+  { value: 'wecom', label: '企业微信' },
   { value: 'webhook', label: '通用 Webhook' },
 ];
 
 const CONFIG_PLACEHOLDERS: Record<string, string> = {
   feishu: '{"url": "https://open.feishu.cn/open-apis/bot/v2/hook/xxxx"}',
   dingtalk: '{"url": "https://oapi.dingtalk.com/robot/send?access_token=xxxx", "secret": "SECxxx"}',
+  wecom: '{"url": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxxx"}',
   webhook: '{"url": "https://example.com/hook"}',
 };
 
@@ -31,7 +35,7 @@ function parseConfig(raw: string): Record<string, string> {
   );
 }
 
-export default function Channels() {
+function ChannelsListTab() {
   const { data: groups = [] } = useHostGroups();
   const { data: channels = [], isLoading } = useChannels();
   const { create, update, remove, test } = useChannelMutations();
@@ -39,9 +43,6 @@ export default function Channels() {
   const [editing, setEditing] = useState<NotificationChannel | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [form] = Form.useForm<ChannelFormValues>();
-  // 配置示例按类型给：之前占位写的是 {"webhook": ...}，后端却只认 url，
-  // 已建渠道按示例填了 webhook 导致测试报“缺少 url 配置”。后端现已兼容
-  // 三个别名，但新渠道仍应按 url 填。
   const selectedKind = Form.useWatch('kind', form);
 
   const groupName = new Map(groups.map((group) => [group.id, group.name]));
@@ -207,5 +208,75 @@ export default function Channels() {
         </Form>
       </Modal>
     </>
+  );
+}
+
+function AlertHistoryTab() {
+  const navigate = useNavigate();
+  const { data: records = [], isLoading, refetch } = useAlertRecords(100);
+
+  const columns: ColumnsType<AlertRecord> = [
+    { title: 'ID', dataIndex: 'id', width: 70 },
+    {
+      title: '关联报告',
+      dataIndex: 'report_id',
+      width: 110,
+      render: (id: number) => (
+        <Button size="small" type="link" onClick={() => navigate(`/reports/${id}`)}>
+          报告 #{id}
+        </Button>
+      ),
+    },
+    { title: '通知渠道', dataIndex: 'channel_name', width: 160 },
+    {
+      title: '类型',
+      dataIndex: 'channel_kind',
+      width: 110,
+      render: (value: string) => {
+        const option = KIND_OPTIONS.find((item) => item.value === value);
+        return value ? <Tag color="blue">{option?.label ?? value}</Tag> : '-';
+      },
+    },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 100,
+      render: (v: string) =>
+        v === 'success' ? <Tag color="green">发送成功</Tag> : <Tag color="red">发送失败</Tag>,
+    },
+    { title: '重试次数', dataIndex: 'retry_count', width: 90 },
+    { title: '失败原因', dataIndex: 'error_message', ellipsis: true, render: (v: string) => v || '-' },
+    {
+      title: '推送时间',
+      dataIndex: 'created_at',
+      width: 180,
+      render: (v: string) => formatTime(v),
+    },
+  ];
+
+  return (
+    <>
+      <div style={{ marginBottom: 16 }}>
+        <Button onClick={() => refetch()}>刷新记录</Button>
+      </div>
+      <Table
+        rowKey="id"
+        columns={columns}
+        dataSource={records}
+        loading={isLoading}
+        locale={{ emptyText: '暂无告警推送记录（当巡检发现新增异常模式或突增异常时会自动推送）' }}
+      />
+    </>
+  );
+}
+
+export default function Channels() {
+  return (
+    <Tabs
+      items={[
+        { key: 'channels', label: '通知渠道', children: <ChannelsListTab /> },
+        { key: 'alerts', label: '告警推送记录', children: <AlertHistoryTab /> },
+      ]}
+    />
   );
 }

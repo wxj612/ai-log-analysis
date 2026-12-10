@@ -60,7 +60,12 @@ async def start_background() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_cipher(settings.credential_master_key, settings.credential_key_version)
+    global _scheduler
+    init_cipher(
+        settings.credential_master_key,
+        settings.credential_key_version,
+        fallback_secret=settings.jwt_secret_key,
+    )
     init_engine()
     async with get_session_factory()() as session:
         await seed_parsing_rules(session)
@@ -69,6 +74,9 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        if _scheduler is not None:
+            _scheduler.shutdown()
+            _scheduler = None
         await dispose_engine()
 
 
@@ -93,6 +101,7 @@ def create_app() -> FastAPI:
     application.include_router(ops.schedules_router, prefix=prefix)
     application.include_router(ops.channels_router, prefix=prefix)
     application.include_router(ops.audit_router, prefix=prefix)
+    application.include_router(ops.dashboard_router, prefix=prefix)
     get_orchestrator()
     return application
 

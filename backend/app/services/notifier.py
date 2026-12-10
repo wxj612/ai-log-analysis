@@ -31,22 +31,26 @@ class AlertPayload:
     new_patterns: list[AbnormalPattern]
     burst_patterns: list[AbnormalPattern]
     report_id: int
+    root_cause: str = ""
 
 
 def build_content(payload: AlertPayload) -> str:
     lines = [
+        "【AI 日志异常告警】",
         f"主机组: {payload.group_name}",
         f"日志源: {payload.source_name}",
         f"报告: #{payload.report_id}",
     ]
+    if payload.root_cause:
+        lines.append(f"AI 根因推断: {payload.root_cause[:300]}")
     if payload.new_patterns:
-        lines.append("新增异常:")
+        lines.append(f"新增异常 ({len(payload.new_patterns)} 项):")
         for pattern in payload.new_patterns[:5]:
-            lines.append(f"- [{pattern.level}] {pattern.template} (次数={pattern.count})")
+            lines.append(f"- [{pattern.level}] {pattern.template} (次数={pattern.count}, 主机数={pattern.host_count})")
     if payload.burst_patterns:
-        lines.append("突增异常:")
+        lines.append(f"突增异常 ({len(payload.burst_patterns)} 项):")
         for pattern in payload.burst_patterns[:5]:
-            lines.append(f"- [{pattern.level}] {pattern.template} (次数={pattern.count})")
+            lines.append(f"- [{pattern.level}] {pattern.template} (次数={pattern.count}, 主机数={pattern.host_count})")
     return "\n".join(lines)
 
 
@@ -78,10 +82,13 @@ def build_request(channel: NotificationChannel, config: dict, content: str) -> t
     kind = channel.kind
     if kind == ChannelKind.DINGTALK.value:
         timestamp, sign = sign_dingtalk(secret) if secret else ("", "")
-        target = f"{url}&timestamp={timestamp}&sign={sign}" if secret else url
+        sep = "&" if "?" in url else "?"
+        target = f"{url}{sep}timestamp={timestamp}&sign={sign}" if secret else url
         return target, {"Content-Type": "application/json"}, {"msgtype": "text", "text": {"content": content}}
     if kind == ChannelKind.FEISHU.value:
         return url, {"Content-Type": "application/json"}, {"msg_type": "text", "content": {"text": content}}
+    if kind == ChannelKind.WECOM.value:
+        return url, {"Content-Type": "application/json"}, {"msgtype": "text", "text": {"content": content}}
     return url, {"Content-Type": "application/json"}, {"text": content, "content": content}
 
 
@@ -92,6 +99,17 @@ async def send_once(channel: NotificationChannel, config: dict, content: str) ->
     async with httpx.AsyncClient(timeout=10) as client:
         response = await client.post(url, json=body, headers=headers)
         response.raise_for_status()
+        # 钉钉 / 飞书 / 企微在 token 或签名错误时仍返回 HTTP 200，需检查业务错误码
+        if channel.kind in {ChannelKind.DINGTALK.value, ChannelKind.FEISHU.value, ChannelKind.WECOM.value}:
+            try:
+                data = response.json()
+            except ValueError:
+                data = None
+            if isinstance(data, dict):
+                errcode = data.get("errcode", data.get("code", 0))
+                if errcode not in (0, "0", None):
+                    errmsg = data.get("errmsg") or data.get("msg") or str(data)
+                    raise RuntimeError(f"Webhook 返回错误({errcode}): {errmsg}")
 
 
 async def dispatch_alert(session, channel: NotificationChannel, payload: AlertPayload) -> bool:
@@ -143,6 +161,8 @@ async def check_and_alert(session_factory, task_id: int) -> None:
         if not new_patterns and not burst_patterns:
             return
         channels = list(await session.scalars(select(NotificationChannel).where(NotificationChannel.group_id == source.group_id, NotificationChannel.enabled == True)))
+        if not channels:
+            return
         group = await session.get(HostGroup, source.group_id)
         payload = AlertPayload(
             group_name=group.name if group else "",
@@ -150,6 +170,7 @@ async def check_and_alert(session_factory, task_id: int) -> None:
             new_patterns=new_patterns,
             burst_patterns=burst_patterns,
             report_id=report.id,
+            root_cause=report.root_cause or "",
         )
         for channel in channels:
             await dispatch_alert(session, channel, payload)

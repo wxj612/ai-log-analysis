@@ -67,6 +67,49 @@ export interface ParsingRule {
   is_builtin: boolean;
 }
 
+export interface ParsingRuleCreate {
+  code: string;
+  name: string;
+  kind: string;
+  pattern: string;
+  timestamp_format?: string;
+  level_mapping?: Record<string, string>;
+  continuation_pattern?: string;
+}
+
+export interface ParsingRuleUpdate {
+  name?: string;
+  kind?: string;
+  pattern?: string;
+  timestamp_format?: string;
+  level_mapping?: Record<string, string>;
+  continuation_pattern?: string;
+}
+
+export interface ParsingRuleTestRequest {
+  kind: string;
+  pattern: string;
+  timestamp_format?: string;
+  level_mapping?: Record<string, string>;
+  continuation_pattern?: string;
+  sample_text: string;
+}
+
+export interface ParsedPreviewItem {
+  ts: string | null;
+  level: string;
+  source: string;
+  message: string;
+  raw_text: string;
+  is_parsed: boolean;
+}
+
+export interface ParsingRuleTestResponse {
+  total_entries: number;
+  parsed_entries: number;
+  entries: ParsedPreviewItem[];
+}
+
 export interface LogSource {
   id: number;
   group_id: number;
@@ -152,17 +195,49 @@ export interface ReportDetail {
   created_at: string;
   updated_at: string;
   patterns: AbnormalPattern[];
+  host_results: TaskProgressItem[];
+  group_name: string;
+  source_name: string;
+  source_path: string;
+  previous_report_id: number | null;
   task: {
     status?: string;
     total_hosts?: number;
     source_id?: number;
+    error_message?: string;
+    scope_lines?: number;
+    scope_minutes?: number;
   };
+}
+
+export interface ReportReparseResult {
+  total_entries: number;
+  parsed_entries: number;
+  pattern_count: number;
+}
+
+export interface PatternDiffItem {
+  template: string;
+  level: string;
+  current_count: number;
+  previous_count: number;
+  delta: number;
+  is_burst: boolean;
+}
+
+export interface ReportDiffResponse {
+  report_id: number;
+  previous_report_id: number | null;
+  new_patterns: PatternDiffItem[];
+  resolved_patterns: PatternDiffItem[];
+  surged_patterns: PatternDiffItem[];
 }
 
 export interface LogEntry {
   id: number;
   task_id: number;
   host_id: number;
+  host_name?: string;
   ts: string | null;
   level: string;
   source: string;
@@ -237,6 +312,18 @@ export interface NotificationChannelUpdate {
   enabled?: boolean;
 }
 
+export interface AlertRecord {
+  id: number;
+  report_id: number;
+  channel_id: number;
+  channel_name: string;
+  channel_kind: string;
+  status: string;
+  retry_count: number;
+  error_message: string;
+  created_at: string;
+}
+
 export interface AuditLog {
   id: number;
   user_id: number | null;
@@ -244,4 +331,34 @@ export interface AuditLog {
   target_type: string;
   target_id: string;
   created_at: string;
+}
+
+export interface DailyTrendPoint {
+  date: string;
+  task_count: number;
+  abnormal_count: number;
+  burst_count: number;
+}
+
+export interface TopPatternSummary {
+  template: string;
+  level: string;
+  total_count: number;
+  report_count: number;
+  latest_report_id: number;
+}
+
+export interface DashboardSummary {
+  total_groups: number;
+  total_hosts: number;
+  healthy_hosts: number;
+  abnormal_hosts: number;
+  unknown_hosts: number;
+  total_sources: number;
+  active_schedules: number;
+  total_reports: number;
+  failed_tasks_7d: number;
+  alerts_7d: number;
+  daily_trends: DailyTrendPoint[];
+  top_patterns: TopPatternSummary[];
 }

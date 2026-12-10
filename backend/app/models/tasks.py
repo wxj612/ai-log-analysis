@@ -28,7 +28,7 @@ class CollectionTask(Base):
     status: Mapped[str] = mapped_column(String(32), default=TaskStatus.PENDING.value, nullable=False)
     total_hosts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     scope_lines: Mapped[int] = mapped_column(Integer, default=2000, nullable=False)
-    scope_minutes: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    scope_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     error_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

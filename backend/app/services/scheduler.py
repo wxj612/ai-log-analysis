@@ -27,10 +27,20 @@ class InspectionScheduler:
         self._scheduler = AsyncIOScheduler(timezone="UTC")
 
     def start(self) -> None:
-        self._scheduler.start()
+        if not self._scheduler.running:
+            self._scheduler.start()
 
     def shutdown(self) -> None:
-        self._scheduler.shutdown(wait=False)
+        if self._scheduler.running:
+            self._scheduler.shutdown(wait=False)
+
+    def add_retention_job(self) -> None:
+        from app.services.retention import purge_expired_entries
+
+        job_id = "system-log-retention"
+        if self._scheduler.get_job(job_id) is None:
+            trigger = CronTrigger.from_crontab("0 3 * * *", timezone="UTC")
+            self._scheduler.add_job(purge_expired_entries, trigger=trigger, id=job_id, misfire_grace_time=3600)
 
     async def load_from_db(self) -> None:
         async with self._session_factory() as session:
@@ -38,6 +48,7 @@ class InspectionScheduler:
         for schedule in schedules:
             if schedule.enabled:
                 self._add(schedule.id, schedule.cron_expr)
+        self.add_retention_job()
 
     def _add(self, schedule_id: int, cron_expr: str) -> None:
         job_id = f"schedule-{schedule_id}"

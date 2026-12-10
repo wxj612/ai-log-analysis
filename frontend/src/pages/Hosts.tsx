@@ -1,5 +1,19 @@
 import { useState } from 'react';
-import { Button, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Switch, Table, Tag, message } from 'antd';
+import {
+  Button,
+  Form,
+  Input,
+  InputNumber,
+  Modal,
+  Popconfirm,
+  Radio,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tag,
+  message,
+} from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useHostGroups, useHostMutations, useHosts } from '../api/hooks';
 import { errorMessage } from '../api/client';
@@ -20,29 +34,31 @@ export default function Hosts() {
   const { data: groups = [] } = useHostGroups();
   const [groupId, setGroupId] = useState<number | undefined>(undefined);
   const { data: hosts = [], isLoading } = useHosts(groupId);
-  const { create, update, remove, testConnection } = useHostMutations(groupId);
+  const { create, update, remove, testConnection, batchTest } = useHostMutations(groupId);
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Host | null>(null);
+  const [credMode, setCredMode] = useState<'password' | 'key'>('password');
   const [submitting, setSubmitting] = useState(false);
   const [form] = Form.useForm<HostFormValues>();
 
   function openCreate() {
     setEditing(null);
+    setCredMode('password');
     form.resetFields();
-    if (groupId) {
-      form.setFieldsValue({ group_id: groupId, port: 22, use_sudo: false });
-    }
+    form.setFieldsValue({ group_id: groupId, port: 22, use_sudo: false });
     setModalOpen(true);
   }
 
   function openEdit(host: Host) {
     setEditing(host);
+    setCredMode('password');
     form.setFieldsValue({
       group_id: host.group_id,
       name: host.name,
       address: host.address,
       port: host.port,
       username: host.username,
+      credential: '',
       use_sudo: host.use_sudo,
     });
     setModalOpen(true);
@@ -52,11 +68,15 @@ export default function Hosts() {
     try {
       const values = await form.validateFields();
       setSubmitting(true);
+      const payload = { ...values };
+      if (editing && !payload.credential?.trim()) {
+        delete payload.credential;
+      }
       if (editing) {
-        await update.mutateAsync({ id: editing.id, payload: values });
+        await update.mutateAsync({ id: editing.id, payload });
         message.success('主机已更新');
       } else {
-        await create.mutateAsync(values);
+        await create.mutateAsync(payload);
         message.success('主机已创建');
       }
       setModalOpen(false);
@@ -82,9 +102,22 @@ export default function Hosts() {
     try {
       const result = await testConnection.mutateAsync(id);
       if (result.ok) {
-        message.success(`连接成功：${result.message}`);
+        message.success(`连接成功：${result.message}（${result.elapsed_ms}ms）`);
       } else {
         message.warning(`连接失败：${result.message}`);
+      }
+    } catch (error) {
+      message.error(errorMessage(error));
+    }
+  }
+
+  async function handleBatchTest() {
+    try {
+      const res = await batchTest.mutateAsync(groupId);
+      if (res.total === 0) {
+        message.info('当前范围内没有可检测的主机');
+      } else {
+        message.success(`批量检测完成：共 ${res.total} 台，正常 ${res.ok} 台，失败 ${res.failed} 台`);
       }
     } catch (error) {
       message.error(errorMessage(error));
@@ -111,7 +144,7 @@ export default function Hosts() {
       width: 240,
       render: (_, record) => (
         <Space>
-          <Button size="small" onClick={() => handleTest(record.id)}>
+          <Button size="small" loading={testConnection.isPending && testConnection.variables === record.id} onClick={() => handleTest(record.id)}>
             测试连接
           </Button>
           <Button size="small" onClick={() => openEdit(record)}>
@@ -129,7 +162,7 @@ export default function Hosts() {
 
   return (
     <>
-      <Space style={{ marginBottom: 16 }}>
+      <Space style={{ marginBottom: 16 }} wrap>
         <span>主机组：</span>
         <Select
           allowClear
@@ -141,6 +174,9 @@ export default function Hosts() {
         />
         <Button type="primary" onClick={openCreate}>
           新建主机
+        </Button>
+        <Button loading={batchTest.isPending} onClick={handleBatchTest}>
+          批量测试连接
         </Button>
       </Space>
       <Table rowKey="id" columns={columns} dataSource={hosts} loading={isLoading} />
@@ -186,11 +222,31 @@ export default function Hosts() {
           >
             <Input placeholder="SSH 用户名" />
           </Form.Item>
-          {!editing && (
-            <Form.Item name="credential" label="凭证（密码或私钥）">
-              <Input.Password placeholder="创建时填写，之后不可查看" />
-            </Form.Item>
-          )}
+          <Form.Item label="认证类型" style={{ marginBottom: 8 }}>
+            <Radio.Group value={credMode} onChange={(e) => setCredMode(e.target.value)} size="small">
+              <Radio.Button value="password">SSH 密码</Radio.Button>
+              <Radio.Button value="key">SSH 私钥（PEM / OpenSSH）</Radio.Button>
+            </Radio.Group>
+          </Form.Item>
+          <Form.Item
+            name="credential"
+            label="凭证"
+            extra={editing ? '留空则保留原有凭证；填写新密码或私钥将加密覆盖更新' : '服务端采用 Fernet 加密存储，保存后不可回显明文'}
+          >
+            {credMode === 'password' ? (
+              <Input.Password placeholder={editing ? '留空保留原有密码，输入则更新' : '输入 SSH 登录密码'} />
+            ) : (
+              <Input.TextArea
+                rows={5}
+                style={{ fontFamily: 'monospace', fontSize: 12 }}
+                placeholder={
+                  editing
+                    ? '留空保留原有凭证；如需更新请粘贴完整私钥（含 -----BEGIN ... PRIVATE KEY-----）'
+                    : '粘贴完整私钥内容（含 -----BEGIN ... PRIVATE KEY-----）'
+                }
+              />
+            )}
+          </Form.Item>
           <Form.Item name="use_sudo" label="使用 sudo 提权" valuePropName="checked">
             <Switch />
           </Form.Item>

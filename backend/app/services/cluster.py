@@ -90,7 +90,7 @@ class LogCluster:
         self.limit = limit
 
     def fit(self, inputs: list[ClusterInput]) -> list[PatternResult]:
-        buckets: dict[int, dict[str, PatternResult]] = {}
+        buckets: dict[int, dict[str, list[PatternResult]]] = {}
         for item in inputs:
             tokens = tokenize(mask(item.message))
             if not tokens:
@@ -98,10 +98,11 @@ class LogCluster:
             first = tokens[0]
             size = len(tokens)
             key_map = buckets.setdefault(size, {})
-            if first in key_map:
-                self._merge(key_map, first, tokens, item)
+            candidates = key_map.get(first)
+            if candidates:
+                self._merge(candidates, tokens, item)
             else:
-                key_map[first] = self._new_result(tokens, item)
+                key_map[first] = [self._new_result(tokens, item)]
         return self._finalize(buckets)
 
     def _new_result(self, tokens: list[str], item: ClusterInput) -> PatternResult:
@@ -109,16 +110,22 @@ class LogCluster:
         self._apply(result, tokens, item)
         return result
 
-    def _merge(self, key_map: dict, first: str, tokens: list[str], item: ClusterInput) -> None:
-        incumbent = key_map[first]
-        tokens_old = tokenize(incumbent.template)
-        if similarity(tokens_old, tokens) >= self.threshold:
-            incumbent.template = " ".join(merge_tokens(tokens_old, tokens))
-            self._apply(incumbent, tokens, item)
+    def _merge(self, candidates: list[PatternResult], tokens: list[str], item: ClusterInput) -> None:
+        best_candidate: PatternResult | None = None
+        best_tokens: list[str] = []
+        best_score = -1.0
+        for candidate in candidates:
+            tokens_old = tokenize(candidate.template)
+            score = similarity(tokens_old, tokens)
+            if score >= self.threshold and score > best_score:
+                best_score = score
+                best_candidate = candidate
+                best_tokens = tokens_old
+        if best_candidate is not None:
+            best_candidate.template = " ".join(merge_tokens(best_tokens, tokens))
+            self._apply(best_candidate, tokens, item)
         else:
-            new_result = self._new_result(tokens, item)
-            key_map[first] = incumbent
-            key_map[f"{first}#{len(key_map)}"] = new_result
+            candidates.append(self._new_result(tokens, item))
 
     def _apply(self, result: PatternResult, tokens: list[str], item: ClusterInput) -> None:
         result.count += 1
@@ -134,10 +141,11 @@ class LogCluster:
         if not result.level:
             result.level = item.level
 
-    def _finalize(self, buckets: dict) -> list[PatternResult]:
+    def _finalize(self, buckets: dict[int, dict[str, list[PatternResult]]]) -> list[PatternResult]:
         results: list[PatternResult] = []
         for key_map in buckets.values():
-            results.extend(key_map.values())
+            for candidates in key_map.values():
+                results.extend(candidates)
         results.sort(key=lambda r: r.count, reverse=True)
         return results[: self.limit]
 

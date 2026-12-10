@@ -60,12 +60,17 @@ BUILTIN_RULES: list[dict[str, str]] = [
         "code": "squid_access",
         "name": "Squid 访问日志",
         "kind": RuleKind.SINGLE.value,
-        # Squid 原生 access.log：epoch 时间戳 耗时 客户端IP 动作/状态码 大小 方法 URL ident 层级 MIME
-        # 例：1796685324.766 0 172.16.236.16 TCP_DENIED/403 3878 CONNECT 38.244.21.29:8070 - HIER_NONE/- text/html
-        # 来源取客户端 IP；级别按 HTTP 状态码（4xx→WARN，5xx→ERROR）。
-        "pattern": r"^(?P<timestamp>\d+(?:\.\d+)?)\s+\S+\s+(?P<source>\S+)\s+\S+/(?P<status>\d{3})"
-        r"\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+.*$",
-        "timestamp_format": "epoch",
+        # 兼容 Squid 原生 epoch 时间戳（1796685324.766）、可读本地/ISO 时间戳
+        #（2026-12-10 18:24:32.711 / 2026-12-10T18:24:32.711+08:00）以及 CLF 时间戳
+        #（[10/Dec/2026:18:24:32 +0800]）；提取客户端 IP 为 source，动作/状态码起的正文为 message。
+        "pattern": (
+            r"^(?P<timestamp>"
+            r"\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
+            r"|\[?\d{1,2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2}\s+[+-]\d{4}\]?"
+            r"|\d+(?:\.\d+)?"
+            r")\s+\S+\s+(?P<source>\S+)\s+(?P<message>\S+/(?P<status>\d{3})\s+.*)$"
+        ),
+        "timestamp_format": "auto",
         "level_mapping": '{"5": "ERROR", "4": "WARN"}',
         "continuation_pattern": "",
     },

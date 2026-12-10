@@ -31,7 +31,31 @@ LEVEL_ALIASES = {
 }
 
 
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from app.core.config import settings
+
 ONE_DAY = timedelta(days=1)
+
+
+_FIXED_TZ_OFFSETS: dict[str, timezone] = {
+    "ASIA/SHANGHAI": timezone(timedelta(hours=8)),
+    "ASIA/CHONGQING": timezone(timedelta(hours=8)),
+    "ASIA/HONG_KONG": timezone(timedelta(hours=8)),
+    "ASIA/TAIPEI": timezone(timedelta(hours=8)),
+    "UTC+8": timezone(timedelta(hours=8)),
+    "+08:00": timezone(timedelta(hours=8)),
+}
+
+
+def get_log_timezone() -> timezone | ZoneInfo:
+    tz_name = (settings.log_timezone or "").strip()
+    if not tz_name or tz_name.upper() == "UTC":
+        return timezone.utc
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        return _FIXED_TZ_OFFSETS.get(tz_name.upper(), timezone.utc)
 
 
 @dataclass
@@ -54,29 +78,41 @@ class ParsedEntry:
     is_parsed: bool = True
 
 
+def _attach_default_tz(parsed: datetime) -> datetime:
+    log_tz = get_log_timezone()
+    if parsed.year == 1900:
+        now = datetime.now(log_tz)
+        parsed = parsed.replace(year=now.year)
+        candidate = parsed if parsed.tzinfo else parsed.replace(tzinfo=log_tz)
+        if candidate > now + ONE_DAY:
+            parsed = parsed.replace(year=now.year - 1)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=log_tz)
+
+
 def parse_timestamp(value: str, fmt: str) -> datetime | None:
-    value = value.strip()
-    if not value:
+    cleaned = value.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned:
         return None
-    if fmt and fmt.lower() in {"epoch", "unix", "unix_timestamp"}:
-        return parse_epoch_timestamp(value)
-    if fmt and fmt.lower() not in {"iso", "iso8601"}:
+    # 纯数字（可选小数）优先按 Unix 秒时间戳解析（同时拦截超出合理范围的短数字如 "123"）
+    if re.fullmatch(r"\d+(?:\.\d+)?", cleaned):
+        return parse_epoch_timestamp(cleaned)
+    fmt_lower = (fmt or "").strip().lower()
+    if fmt_lower and fmt_lower not in {"iso", "iso8601", "epoch", "unix", "unix_timestamp", "auto"}:
         try:
-            parsed = datetime.strptime(value, fmt)
+            parsed = datetime.strptime(cleaned, fmt)
         except ValueError:
-            return parse_timestamp_fallback(value)
-        if parsed.year == 1900:
-            now = datetime.now(timezone.utc)
-            parsed = parsed.replace(year=now.year)
-            if parsed.replace(tzinfo=timezone.utc) > now + ONE_DAY:
-                parsed = parsed.replace(year=now.year - 1)
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-    return parse_timestamp_fallback(value)
+            return parse_timestamp_fallback(cleaned)
+        return _attach_default_tz(parsed)
+    return parse_timestamp_fallback(cleaned)
 
 
 _FALLBACK_FORMATS = (
     "%Y-%m-%d %H:%M:%S,%f",
     "%Y-%m-%d %H:%M:%S.%f",
+    "%Y/%m/%d %H:%M:%S.%f",
+    "%Y/%m/%d %H:%M:%S,%f",
     "%Y-%m-%dT%H:%M:%S.%f%z",
     "%Y-%m-%dT%H:%M:%S%z",
     "%Y-%m-%dT%H:%M:%S",
@@ -106,30 +142,25 @@ def parse_epoch_timestamp(value: str) -> datetime | None:
 
 
 def parse_timestamp_fallback(value: str) -> datetime | None:
-    normalized = value.replace(",", ".")
+    cleaned = value.strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1].strip()
+    if re.fullmatch(r"\d+(?:\.\d+)?", cleaned):
+        return parse_epoch_timestamp(cleaned)
+    normalized = cleaned.replace(",", ".")
     if normalized.endswith("Z"):
         normalized = f"{normalized[:-1]}+00:00"
     try:
         parsed = datetime.fromisoformat(normalized)
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return _attach_default_tz(parsed)
     except ValueError:
         pass
-    # 纯数字（可选小数）且在合理范围内的当作 Unix 时间戳，如 Squid。
-    if re.fullmatch(r"\d+(?:\.\d+)?", value.strip() or ""):
-        epoch = parse_epoch_timestamp(value)
-        if epoch is not None:
-            return epoch
     for fmt in _FALLBACK_FORMATS:
         try:
-            parsed = datetime.strptime(value, fmt)
+            parsed = datetime.strptime(cleaned, fmt)
         except ValueError:
             continue
-        if parsed.year == 1900:
-            now = datetime.now(timezone.utc)
-            parsed = parsed.replace(year=now.year)
-            if parsed.replace(tzinfo=timezone.utc) > now + ONE_DAY:
-                parsed = parsed.replace(year=now.year - 1)
-        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return _attach_default_tz(parsed)
     return None
 
 
@@ -165,11 +196,16 @@ _LEVEL_KEYWORDS: list[tuple[str, re.Pattern[str]]] = [
 ]
 
 
+_VALID_LEVELS = {item.value for item in LogLevel}
+
+
 def normalize_level(raw: str | None, level_mapping: dict[str, str]) -> str:
     if raw:
         key = raw.strip().upper()
-        if key in level_mapping:
-            return LEVEL_ALIASES.get(level_mapping[key].upper(), level_mapping[key].upper())
+        upper_mapping = {str(k).strip().upper(): str(v).strip().upper() for k, v in level_mapping.items()}
+        if key in upper_mapping:
+            mapped = upper_mapping[key]
+            return LEVEL_ALIASES.get(mapped, mapped if mapped in _VALID_LEVELS else DEFAULT_LEVEL)
         return LEVEL_ALIASES.get(key, DEFAULT_LEVEL)
     return DEFAULT_LEVEL
 
@@ -179,8 +215,13 @@ def level_from_status(status: str, level_mapping: dict[str, str]) -> str:
     if not digits.isdigit():
         return DEFAULT_LEVEL
     prefix = digits[0]
-    if prefix in level_mapping:
-        return LEVEL_ALIASES.get(level_mapping[prefix].upper(), DEFAULT_LEVEL)
+    upper_mapping = {str(k).strip().upper(): str(v).strip().upper() for k, v in level_mapping.items()}
+    if digits in upper_mapping:
+        mapped = upper_mapping[digits]
+        return LEVEL_ALIASES.get(mapped, mapped if mapped in _VALID_LEVELS else DEFAULT_LEVEL)
+    if prefix in upper_mapping:
+        mapped = upper_mapping[prefix]
+        return LEVEL_ALIASES.get(mapped, mapped if mapped in _VALID_LEVELS else DEFAULT_LEVEL)
     if digits.startswith("5"):
         return LogLevel.ERROR.value
     if digits.startswith("4"):

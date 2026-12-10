@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from pydantic import Field
+
 from app.schemas.base import ORMModel
+from app.schemas.tasks import TaskProgressItem
 
 
 class AbnormalPatternRead(ORMModel):
@@ -43,14 +46,51 @@ class ReportRead(ORMModel):
 class ReportDetail(ReportRead):
     patterns: list[AbnormalPatternRead] = []
     task: dict[str, object] = {}
+    host_results: list[TaskProgressItem] = []
+    group_name: str = ""
+    source_name: str = ""
+    source_path: str = ""
+    previous_report_id: int | None = None
 
 
 class LogEntryRead(ORMModel):
     id: int
     task_id: int
     host_id: int
+    host_name: str = ""
     ts: datetime | None
     level: str
     source: str
     message: str
     is_parsed: bool
+
+
+class ReportReparseResult(ORMModel):
+    total_entries: int
+    parsed_entries: int
+    pattern_count: int
+
+
+class ReportAskRequest(ORMModel):
+    question: str = Field(min_length=1, max_length=2000)
+
+
+class ReportAskResponse(ORMModel):
+    answer: str
+
+
+class PatternDiffItem(ORMModel):
+    template: str
+    level: str
+    current_count: int
+    previous_count: int
+    delta: int
+    is_burst: bool = False
+
+
+class ReportDiffResponse(ORMModel):
+    report_id: int
+    previous_report_id: int | None
+    new_patterns: list[PatternDiffItem] = []
+    resolved_patterns: list[PatternDiffItem] = []
+    surged_patterns: list[PatternDiffItem] = []

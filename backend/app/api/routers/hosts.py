@@ -100,8 +100,8 @@ async def update_host(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="主机不存在")
     credential = payload.credential
     apply_patch(host, payload.model_copy(update={"credential": None}))
-    if credential is not None:
-        host.credential_cipher = get_cipher().encrypt(credential) if credential else ""
+    if credential:
+        host.credential_cipher = get_cipher().encrypt(credential.strip())
         host.status = HostStatus.UNKNOWN.value
     await write_audit(session, current_user, "update_host", "host", str(host_id))
     await session.commit()
@@ -120,6 +120,40 @@ async def delete_host(
     await session.delete(host)
     await write_audit(session, current_user, "delete_host", "host", str(host_id))
     await session.commit()
+
+
+@router.post("/batch-test")
+async def batch_test_connections(
+    group_id: int | None = Query(default=None),
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+) -> dict[str, int]:
+    import asyncio
+
+    stmt = select(Host).order_by(Host.id)
+    if group_id is not None:
+        stmt = stmt.where(Host.group_id == group_id)
+    hosts = list(await session.scalars(stmt))
+    if not hosts:
+        return {"total": 0, "ok": 0, "failed": 0}
+
+    semaphore = asyncio.Semaphore(10)
+
+    async def _probe(host: Host) -> bool:
+        async with semaphore:
+            try:
+                credential = decrypt_credential(host)
+            except CredentialDecryptError:
+                return False
+            ok, stage, _ = await test_connection(to_target(host, credential), timeout=5)
+            host.status = HostStatus.OK.value if ok else stage_to_status(stage)
+            return ok
+
+    outcomes = await asyncio.gather(*(_probe(host) for host in hosts))
+    ok_count = sum(1 for item in outcomes if item)
+    await write_audit(session, current_user, "batch_test_connection", "host_group", str(group_id or "all"))
+    await session.commit()
+    return {"total": len(hosts), "ok": ok_count, "failed": len(hosts) - ok_count}
 
 
 @router.post("/{host_id}/test-connection", response_model=ConnectionTestResult)

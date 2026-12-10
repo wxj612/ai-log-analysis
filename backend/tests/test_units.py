@@ -139,7 +139,32 @@ def test_squid_access_parses_epoch_timestamp_and_client():
     assert entries[0].ts == datetime(2026, 12, 7, 23, 15, 24, 766000, tzinfo=timezone.utc)
     assert entries[0].source == "172.16.236.16"
     assert entries[0].level == LogLevel.WARN.value
-    assert entries[0].message.startswith("1796685324.766")
+    assert entries[0].message == "TCP_DENIED/403 3878 CONNECT 38.244.21.29:8070 - HIER_NONE/- text/html"
+    assert entries[0].raw_text.startswith("1796685324.766")
+
+
+def test_squid_access_parses_human_readable_and_iso_timestamps():
+    parser = build(next(r for r in BUILTIN_RULES if r["code"] == "squid_access"))
+    lines = "\n".join(
+        [
+            "2026-12-10 18:24:32.711 180009 10.18.13.22 TCP_TUNNEL/200 6976 CONNECT gplog.zijieapi.com:443 - HIER_DIRECT/218.12.78.90 -",
+            "2026-12-10T18:24:34.577+08:00 148080 10.17.13.33 TCP_DENIED/403 41927 CONNECT daily-cloudcode-pa.googleapis.com:443 - HIER_DIRECT/172.217.115.4 -",
+            "[10/Dec/2026:18:24:36 +0800] 1134 10.16.16.112 TCP_MISS/502 5850 CONNECT chatgpt.com:443 - HIER_DIRECT/172.64.155.209 -",
+        ]
+    )
+    entries = parser.parse(lines)
+    assert len(entries) == 3
+    assert all(e.is_parsed for e in entries)
+    assert all(e.ts is not None for e in entries)
+    assert entries[0].ts.year == 2026 and entries[0].ts.month == 12 and entries[0].ts.day == 10
+    assert entries[0].ts.hour == 18 and entries[0].ts.minute == 24 and entries[0].ts.second == 32
+    assert entries[0].source == "10.18.13.22"
+    assert entries[0].level == LogLevel.INFO.value
+    assert entries[0].message.startswith("TCP_TUNNEL/200")
+    assert entries[1].level == LogLevel.WARN.value
+    assert entries[1].source == "10.17.13.33"
+    assert entries[2].level == LogLevel.ERROR.value
+    assert entries[2].source == "10.16.16.112"
 
 
 def test_squid_access_level_by_status():
@@ -164,6 +189,9 @@ def test_epoch_timestamp_parsing():
     assert parse_timestamp("1796685324", "epoch") == datetime(2026, 12, 7, 23, 15, 24, tzinfo=timezone.utc)
     # 无显式格式时，纯数字时间戳也按 epoch 走 fallback
     assert parse_timestamp("1796685324.766", "") is not None
+    # fmt=epoch 时若日志实际为可读日期也应自动回退解析成功
+    human_ts = parse_timestamp("2026-12-10 18:24:32.711", "epoch")
+    assert human_ts is not None and human_ts.hour == 18 and human_ts.minute == 24
     assert parse_timestamp("not-a-timestamp", "epoch") is None
     assert parse_timestamp("123", "epoch") is None  # 超出 2000-2100 的合理范围
 
@@ -181,9 +209,7 @@ def _channel(kind: str) -> NotificationChannel:
     return NotificationChannel(group_id=1, kind=kind, name="test")
 
 
-def test_build_request_accepts_url_aliases():
-    # 前端占位示例长期写 {"webhook": ...}，已建渠道存的就是 webhook，
-    # 后端之前只认 url，导致测试报“通知渠道缺少 url 配置”。
+def test_build_request_accepts_url_aliases_and_wecom():
     for config in (
         {"url": "https://example.com/hook"},
         {"webhook_url": "https://example.com/hook"},
@@ -192,6 +218,10 @@ def test_build_request_accepts_url_aliases():
         url, _, body = build_request(_channel("feishu"), config, "hi")
         assert url == "https://example.com/hook"
         assert body["msg_type"] == "text"
+    # 企业微信格式支持
+    url, _, body = build_request(_channel("wecom"), {"url": "https://qyapi.weixin.qq.com/hook"}, "alert")
+    assert url == "https://qyapi.weixin.qq.com/hook"
+    assert body == {"msgtype": "text", "text": {"content": "alert"}}
     # url 优先于别名
     url, _, _ = build_request(
         _channel("feishu"), {"url": "https://a.example", "webhook": "https://b.example"}, "hi"
@@ -229,19 +259,50 @@ def test_singleline_unmatched_line_is_unparsed():
     assert entries[0].raw_text == "not a structured log line"
 
 
-def test_cluster_conservation_and_merging():
+def test_cluster_conservation_and_secondary_bucket_merging():
     base = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
+    # 两组同长度（6 token）、同首词（Connection）但后续不同的异常，应各自聚合而非拆成单条碎片
     inputs = [
-        ClusterInput(level="ERROR", message="connect to 10.0.0.1:3306 failed", host_id=1, ts=base),
-        ClusterInput(level="ERROR", message="connect to 10.0.0.2:3306 failed", host_id=2, ts=base + timedelta(minutes=1)),
-        ClusterInput(level="ERROR", message="disk full on device sda1", host_id=1, ts=base + timedelta(minutes=2)),
+        ClusterInput(level="ERROR", message="Connection timeout calling redis server 10.0.0.1", host_id=1, ts=base),
+        *[
+            ClusterInput(level="ERROR", message=f"Connection refused opening mysql database 10.0.0.{i}", host_id=1, ts=base)
+            for i in range(5)
+        ],
     ]
     results = LogCluster(threshold=0.7, limit=20).fit(inputs)
+    assert len(results) == 2
+    assert results[0].count == 5
+    assert results[1].count == 1
     assert sum(r.count for r in results) == len(inputs)
-    top = results[0]
-    assert top.count == 2
-    assert top.host_count == 2
-    assert "failed" in top.template
+
+
+def test_crypto_jwt_fallback_and_legacy_compatibility():
+    from app.core.crypto import CredentialCipher
+
+    legacy_cipher = CredentialCipher(master_key="")
+    legacy_token = legacy_cipher.encrypt("old-ssh-password")
+
+    upgraded_cipher = CredentialCipher(master_key="", fallback_secret="my-prod-jwt-secret")
+    # 仍可平滑解密升级前用默认密钥加密的密文
+    assert upgraded_cipher.decrypt(legacy_token) == "old-ssh-password"
+    # 新加密使用 JWT 派生密钥，旧默认密钥无法解开
+    new_token = upgraded_cipher.encrypt("new-ssh-password")
+    assert upgraded_cipher.decrypt(new_token) == "new-ssh-password"
+    from app.core.crypto import CredentialDecryptError
+
+    with pytest.raises(CredentialDecryptError):
+        legacy_cipher.decrypt(new_token)
+
+
+def test_ai_desensitize_masks_third_party_ips_even_with_host_terms():
+    from app.services.ai import desensitize
+
+    raw = "host 10.0.0.10 user root failed connecting to upstream 172.16.88.99"
+    masked = desensitize(raw, {"10.0.0.10": "HOST_1", "root": "USER_1"})
+    assert "10.0.0.10" not in masked
+    assert "root" not in masked
+    assert "172.16.88.99" not in masked
+    assert "HOST_1" in masked and "USER_1" in masked and "IP_1" in masked
 
 
 def test_burst_detection():

@@ -11,7 +11,7 @@ interface ScheduleFormValues extends ScheduleCreate {}
 export default function Schedules() {
   const { data: sources = [] } = useLogSources();
   const { data: schedules = [], isLoading } = useSchedules();
-  const { create, update, remove } = useScheduleMutations();
+  const { create, update, remove, trigger } = useScheduleMutations();
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Schedule | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -66,6 +66,15 @@ export default function Schedules() {
     }
   }
 
+  async function handleTrigger(id: number) {
+    try {
+      const res = await trigger.mutateAsync(id);
+      message.success(`已立即触发巡检（任务 #${res.task_id}），可前往分析报告查看`);
+    } catch (error) {
+      message.error(errorMessage(error));
+    }
+  }
+
   const columns: ColumnsType<Schedule> = [
     { title: '名称', dataIndex: 'name' },
     {
@@ -93,14 +102,23 @@ export default function Schedules() {
     {
       title: '上次任务',
       dataIndex: 'last_task_id',
-      render: (value: number | null) => value ?? '-',
+      render: (value: number | null) => (value ? `#${value}` : '-'),
     },
     {
       title: '操作',
       key: 'actions',
-      width: 160,
+      width: 230,
       render: (_, record) => (
         <Space>
+          <Button
+            size="small"
+            type="primary"
+            ghost
+            loading={trigger.isPending && trigger.variables === record.id}
+            onClick={() => handleTrigger(record.id)}
+          >
+            立即执行
+          </Button>
           <Button size="small" onClick={() => openEdit(record)}>
             编辑
           </Button>

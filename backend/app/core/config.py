@@ -50,7 +50,8 @@ class Settings(BaseSettings):
     top_pattern_limit: int = 20
 
     default_scope_lines: int = 2000
-    default_scope_minutes: int = 60
+    default_scope_minutes: int = 0
+    log_timezone: str = "Asia/Shanghai"
 
     admin_username: str = "admin"
     admin_password: str = "admin12345"

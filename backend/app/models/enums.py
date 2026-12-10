@@ -98,6 +98,7 @@ class AiStatus(StrEnum):
 class ChannelKind(StrEnum):
     DINGTALK = "dingtalk"
     FEISHU = "feishu"
+    WECOM = "wecom"
     WEBHOOK = "webhook"
 
 

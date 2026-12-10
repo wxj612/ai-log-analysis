@@ -13,9 +13,15 @@ class CredentialDecryptError(Exception):
 
 
 class CredentialCipher:
-    def __init__(self, master_key: str = "", key_version: int = 1) -> None:
+    def __init__(self, master_key: str = "", key_version: int = 1, fallback_secret: str = "") -> None:
         self.key_version = key_version
-        self._fernet = Fernet(self._derive(master_key))
+        primary_material = master_key or fallback_secret or DEFAULT_MASTER_MATERIAL
+        fernets = [Fernet(self._derive(primary_material))]
+        if primary_material != DEFAULT_MASTER_MATERIAL:
+            fernets.append(Fernet(self._derive(DEFAULT_MASTER_MATERIAL)))
+        from cryptography.fernet import MultiFernet
+
+        self._fernet = MultiFernet(fernets)
 
     @staticmethod
     def _derive(master_key: str) -> bytes:
@@ -36,9 +42,9 @@ class CredentialCipher:
 _cipher: CredentialCipher | None = None
 
 
-def init_cipher(master_key: str, key_version: int) -> CredentialCipher:
+def init_cipher(master_key: str, key_version: int, fallback_secret: str = "") -> CredentialCipher:
     global _cipher
-    _cipher = CredentialCipher(master_key, key_version)
+    _cipher = CredentialCipher(master_key, key_version, fallback_secret=fallback_secret)
     return _cipher
 
 
