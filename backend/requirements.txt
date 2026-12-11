@@ -1,0 +1,16 @@
+fastapi>=0.115
+uvicorn[standard]>=0.34
+sqlalchemy[asyncio]>=2.0.36
+asyncpg>=0.30
+greenlet>=3.1
+alembic>=1.14
+asyncssh>=2.18
+apscheduler>=3.11
+openai>=1.59
+pydantic>=2.10
+pydantic-settings>=2.7
+PyJWT>=2.10
+passlib>=1.7.4
+cryptography>=44.0
+httpx>=0.28
+python-multipart>=0.0.20
