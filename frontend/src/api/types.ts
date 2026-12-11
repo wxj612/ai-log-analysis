@@ -199,6 +199,7 @@ export interface ReportDetail {
   group_name: string;
   source_name: string;
   source_path: string;
+  rule_name?: string;
   previous_report_id: number | null;
   task: {
     status?: string;

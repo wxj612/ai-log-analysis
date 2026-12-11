@@ -229,6 +229,60 @@ def level_from_status(status: str, level_mapping: dict[str, str]) -> str:
     return LogLevel.INFO.value
 
 
+_SQUID_TS_EXPR = (
+    r"\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"|\[?\d{1,2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2}\s+[+-]\d{4}\]?"
+    r"|\d{9,11}(?:\.\d+)?"
+)
+
+SQUID_LINE_RE = re.compile(
+    rf"^\s*(?P<timestamp>{_SQUID_TS_EXPR})\s+"
+    r"-?\d+\s+"
+    r"(?P<source>\S+)\s+"
+    r"(?P<message>[A-Za-z][A-Za-z0-9_-]+/(?P<status>\d{3})\s+.*?)\s*$"
+)
+
+LEADING_TIMESTAMP_RE = re.compile(
+    r"^\s*\[?(?P<timestamp>"
+    r"\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"|\d{1,2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2}\s+[+-]\d{4}"
+    r"|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}"
+    r"|\d{10}(?:\.\d+)?"
+    r")\]?(?:\s+|$)"
+)
+
+
+def extract_leading_timestamp(line: str) -> datetime | None:
+    m = LEADING_TIMESTAMP_RE.match(line or "")
+    if m is None:
+        return None
+    return parse_timestamp(m.group("timestamp"), "auto")
+
+
+def fallback_parse_line(line: str, level_mapping: dict[str, str] | None = None) -> ParsedEntry:
+    mapping = level_mapping or {}
+    squid_match = SQUID_LINE_RE.match(line)
+    if squid_match is not None:
+        groups = squid_match.groupdict()
+        ts = parse_timestamp(groups.get("timestamp") or "", "auto")
+        status = groups.get("status") or ""
+        return ParsedEntry(
+            ts=ts,
+            level=level_from_status(status, mapping),
+            source=(groups.get("source") or "").strip(),
+            message=(groups.get("message") or line).strip(),
+            raw_text=line,
+            is_parsed=True,
+        )
+    return ParsedEntry(
+        ts=extract_leading_timestamp(line),
+        level=infer_level_from_message(line),
+        message=line,
+        raw_text=line,
+        is_parsed=False,
+    )
+
+
 class LogParser:
     def __init__(self, spec: RuleSpec) -> None:
         self.spec = spec
@@ -268,13 +322,13 @@ class LogParser:
                 current.raw_text = f"{current.raw_text}\n{line}"
                 continue
             current = None
-            entries.append(ParsedEntry(level=DEFAULT_LEVEL, message=line, raw_text=line, is_parsed=False))
+            entries.append(fallback_parse_line(line, self.spec.level_mapping))
 
     def _build_entry(self, line: str, match: re.Match[str] | None = None) -> ParsedEntry:
         if match is None:
             match = self._regex.match(line)
         if match is None:
-            return ParsedEntry(level=infer_level_from_message(line), message=line, raw_text=line, is_parsed=False)
+            return fallback_parse_line(line, self.spec.level_mapping)
         groups = match.groupdict()
         message = (groups.get("message") or groups.get("request") or line).strip()
         status = groups.get("status")
@@ -286,6 +340,8 @@ class LogParser:
         else:
             level = infer_level_from_message(message)
         ts = parse_timestamp(groups.get("timestamp") or "", self.spec.timestamp_format)
+        if ts is None:
+            ts = extract_leading_timestamp(line)
         return ParsedEntry(
             ts=ts,
             level=level,

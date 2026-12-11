@@ -135,6 +135,13 @@ async def get_report(
             .order_by(AnalysisReport.id.desc())
             .limit(1)
         )
+    from app.models.assets import ParsingRule
+
+    rule_name = ""
+    if source is not None:
+        rule = await session.get(ParsingRule, source.rule_id)
+        if rule is not None:
+            rule_name = rule.name
     return ReportDetail(
         id=report.id,
         task_id=report.task_id,
@@ -161,6 +168,7 @@ async def get_report(
         group_name=group.name if group else "",
         source_name=source.name if source else "",
         source_path=source.path if source else "",
+        rule_name=rule_name,
         previous_report_id=previous_report_id,
     )
 
@@ -172,7 +180,8 @@ async def search_log_entries(
     level: str = Query(default=""),
     host_id: int | None = Query(default=None),
     is_parsed: bool | None = Query(default=None),
-    limit: int = Query(default=1000, ge=1, le=5000),
+    order: str = Query(default="desc", pattern="^(asc|desc)$"),
+    limit: int = Query(default=2000, ge=1, le=5000),
     session: AsyncSession = Depends(get_session),
     _: User = Depends(get_current_user),
 ) -> list[LogEntryRead]:
@@ -193,7 +202,12 @@ async def search_log_entries(
         stmt = stmt.where(LogEntry.host_id == host_id)
     if is_parsed is not None:
         stmt = stmt.where(LogEntry.is_parsed == is_parsed)
-    rows = (await session.execute(stmt.order_by(LogEntry.id).limit(limit))).all()
+    if order == "asc":
+        ordered_stmt = stmt.order_by(LogEntry.ts.asc().nulls_last(), LogEntry.id.asc())
+    else:
+        # 默认最新数据排第一页：优先按日志时间戳倒序，同秒/无时间戳按采集行号倒序（文件末尾最新行在前）
+        ordered_stmt = stmt.order_by(LogEntry.ts.desc().nulls_last(), LogEntry.id.desc())
+    rows = (await session.execute(ordered_stmt.limit(limit))).all()
     return [
         LogEntryRead(
             id=entry.id,

@@ -121,9 +121,44 @@ async def test_full_pipeline_produces_report(client, auth_headers, monkeypatch):
     assert export.status_code == 200
     assert "根因推断" in export.text
 
+    all_entries = (await client.get(f"/api/reports/{report.id}/log-entries", headers=auth_headers)).json()
+    assert len(all_entries) == 3
+    # 默认第一页第一条必须是最新的日志（10:00:03.900），最后一条是最早的日志（10:00:01.123）
+    assert "cache miss" in all_entries[0]["message"]
+    assert all_entries[0]["ts"] > all_entries[-1]["ts"]
+
+    asc_entries = (await client.get(f"/api/reports/{report.id}/log-entries?order=asc", headers=auth_headers)).json()
+    assert asc_entries[0]["ts"] < asc_entries[-1]["ts"]
+
     search = await client.get(f"/api/reports/{report.id}/log-entries?keyword=order", headers=auth_headers)
     assert search.status_code == 200
     assert any("order" in entry["message"] for entry in search.json())
+
+    # 验证历史未解析的 Squid 记录可在启动修复函数中自动补齐时间戳与来源
+    from app.db.seed import repair_unparsed_log_entries
+    from app.models.tasks import LogEntry
+
+    async with get_session_factory()() as session:
+        session.add(
+            LogEntry(
+                task_id=task_id,
+                host_id=host_id,
+                ts=None,
+                level="INFO",
+                source="",
+                message="2026-12-10 18:52:19.331  64978 10.18.13.22 TCP_TUNNEL/200 351 CONNECT feishu.doubao.com:443 - HIER_DIRECT/101.72.218.198 -",
+                raw_text="2026-12-10 18:52:19.331  64978 10.18.13.22 TCP_TUNNEL/200 351 CONNECT feishu.doubao.com:443 - HIER_DIRECT/101.72.218.198 -",
+                is_parsed=False,
+            )
+        )
+        await session.commit()
+        repaired = await repair_unparsed_log_entries(session)
+        assert repaired == 1
+
+    refreshed = (await client.get(f"/api/reports/{report.id}/log-entries", headers=auth_headers)).json()
+    assert refreshed[0]["source"] == "10.18.13.22"
+    assert refreshed[0]["is_parsed"] is True
+    assert refreshed[0]["ts"] is not None
 
 
 @pytest.mark.asyncio

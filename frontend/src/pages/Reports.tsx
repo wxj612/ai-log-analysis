@@ -319,6 +319,7 @@ function ReportDetail({ reportId }: { reportId: number }) {
   const [level, setLevel] = useState<string | undefined>(undefined);
   const [hostIdFilter, setHostIdFilter] = useState<number | undefined>(undefined);
   const [parsedFilter, setParsedFilter] = useState<string | undefined>(undefined);
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>('desc');
 
   const [appliedKeyword, setAppliedKeyword] = useState('');
   const [appliedLevel, setAppliedLevel] = useState<string | undefined>(undefined);
@@ -332,13 +333,14 @@ function ReportDetail({ reportId }: { reportId: number }) {
   const [qaHistory, setQaHistory] = useState<Array<{ q: string; a: string }>>([]);
 
   const { data: logEntries = [], isLoading: entriesLoading } = useQuery({
-    queryKey: queryKeys.logEntries(reportId, appliedKeyword, appliedLevel ?? '', appliedHostId, appliedParsed),
+    queryKey: queryKeys.logEntries(reportId, appliedKeyword, appliedLevel ?? '', appliedHostId, appliedParsed, sortOrder),
     queryFn: () =>
       reportApi.logEntries(reportId, {
         keyword: appliedKeyword,
         level: appliedLevel,
         host_id: appliedHostId,
         is_parsed: appliedParsed === undefined ? undefined : appliedParsed === 'true',
+        order: sortOrder,
       }),
     enabled: !!report,
   });
@@ -510,6 +512,7 @@ function ReportDetail({ reportId }: { reportId: number }) {
             {report.source_name ? ` / ${report.source_name}` : ''}
           </Typography.Text>
           {report.source_path && <Tag>{report.source_path}</Tag>}
+          {report.rule_name && <Tag color="geekblue">规则：{report.rule_name}</Tag>}
           {report.task?.status && <TaskStatusTag status={report.task.status} />}
           <AiStatusTag status={report.ai_status} />
         </Space>
@@ -680,6 +683,15 @@ function ReportDetail({ reportId }: { reportId: number }) {
             options={[
               { value: 'true', label: '已解析 (是)' },
               { value: 'false', label: '未解析 (否)' },
+            ]}
+          />
+          <Select
+            style={{ width: 145 }}
+            value={sortOrder}
+            onChange={(value) => setSortOrder(value)}
+            options={[
+              { value: 'desc', label: '时间：最新优先' },
+              { value: 'asc', label: '时间：最早优先' },
             ]}
           />
           <Button

@@ -50,6 +50,7 @@ class ReportDetail(ReportRead):
     group_name: str = ""
     source_name: str = ""
     source_path: str = ""
+    rule_name: str = ""
     previous_report_id: int | None = None
 
 

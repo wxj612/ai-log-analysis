@@ -98,13 +98,14 @@ export const reportApi = {
   detail: (id: number) => api.get<ReportDetail>(`/reports/${id}`),
   logEntries: (
     id: number,
-    params: { keyword?: string; level?: string; host_id?: number; is_parsed?: boolean },
+    params: { keyword?: string; level?: string; host_id?: number; is_parsed?: boolean; order?: 'desc' | 'asc' },
   ) =>
     api.get<LogEntry[]>(`/reports/${id}/log-entries`, {
       keyword: params.keyword,
       level: params.level,
       host_id: params.host_id,
       is_parsed: params.is_parsed,
+      order: params.order ?? 'desc',
     }),
   exportMarkdown: (id: number) => api.getBlob(`/reports/${id}/export`),
   rerunAi: (id: number) => api.post<ReportDetail>(`/reports/${id}/ai-analysis`, {}),

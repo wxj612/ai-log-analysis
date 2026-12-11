@@ -47,8 +47,8 @@ export const queryKeys = {
   reports: (groupId?: number) => ['reports', groupId ?? 'all'] as QueryKey,
   report: (id: number) => ['report', id] as QueryKey,
   reportDiff: (id: number) => ['report-diff', id] as QueryKey,
-  logEntries: (id: number, keyword: string, level: string, hostId?: number, isParsed?: string) =>
-    ['log-entries', id, keyword, level, hostId ?? 'all', isParsed ?? 'all'] as QueryKey,
+  logEntries: (id: number, keyword: string, level: string, hostId?: number, isParsed?: string, order = 'desc') =>
+    ['log-entries', id, keyword, level, hostId ?? 'all', isParsed ?? 'all', order] as QueryKey,
   auditLogs: (limit: number) => ['audit-logs', limit] as QueryKey,
   llmSettings: ['llm-settings'] as QueryKey,
   task: (id: number) => ['task', id] as QueryKey,

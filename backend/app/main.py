@@ -11,7 +11,7 @@ from app.api.routers import auth, hosts, host_groups, log_sources, ops, parsing_
 from app.core.config import settings
 from app.core.crypto import init_cipher
 from app.core.security import hash_password
-from app.db.seed import seed_parsing_rules
+from app.db.seed import repair_unparsed_log_entries, seed_parsing_rules
 from app.db.session import dispose_engine, get_session_factory, init_engine
 from app.models.assets import User
 from app.services.orchestrator import get_orchestrator
@@ -69,6 +69,12 @@ async def lifespan(app: FastAPI):
     init_engine()
     async with get_session_factory()() as session:
         await seed_parsing_rules(session)
+        try:
+            repaired = await repair_unparsed_log_entries(session)
+            if repaired:
+                logger.info("已自动修复 %d 条历史未解析时间戳日志记录", repaired)
+        except Exception:
+            logger.exception("修复历史日志时间戳失败")
     await bootstrap_admin()
     await start_background()
     try:

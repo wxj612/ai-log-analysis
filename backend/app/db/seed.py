@@ -64,11 +64,11 @@ BUILTIN_RULES: list[dict[str, str]] = [
         #（2026-12-10 18:24:32.711 / 2026-12-10T18:24:32.711+08:00）以及 CLF 时间戳
         #（[10/Dec/2026:18:24:32 +0800]）；提取客户端 IP 为 source，动作/状态码起的正文为 message。
         "pattern": (
-            r"^(?P<timestamp>"
+            r"^\s*(?P<timestamp>"
             r"\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
             r"|\[?\d{1,2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2}\s+[+-]\d{4}\]?"
             r"|\d+(?:\.\d+)?"
-            r")\s+\S+\s+(?P<source>\S+)\s+(?P<message>\S+/(?P<status>\d{3})\s+.*)$"
+            r")\s+\S+\s+(?P<source>\S+)\s+(?P<message>\S+/(?P<status>\d{3})\s+.*?)\s*$"
         ),
         "timestamp_format": "auto",
         "level_mapping": '{"5": "ERROR", "4": "WARN"}',
@@ -89,9 +89,40 @@ BUILTIN_RULES: list[dict[str, str]] = [
 
 
 async def seed_parsing_rules(session: AsyncSession) -> None:
-    existing = set(await session.scalars(select(ParsingRule.code)))
+    existing_rows = {row.code: row for row in await session.scalars(select(ParsingRule))}
     for rule in BUILTIN_RULES:
-        if rule["code"] in existing:
+        current = existing_rows.get(rule["code"])
+        if current is None:
+            session.add(ParsingRule(is_builtin=True, **rule))
             continue
-        session.add(ParsingRule(is_builtin=True, **rule))
+        # 对内置 squid_access 规则在每次启动时兜底同步最新正则与时间格式（防止未执行迁移时仍是旧 epoch 规则）
+        if current.is_builtin and rule["code"] == "squid_access":
+            if current.pattern != rule["pattern"] or current.timestamp_format != rule["timestamp_format"]:
+                current.pattern = rule["pattern"]
+                current.timestamp_format = rule["timestamp_format"]
     await session.commit()
+
+
+async def repair_unparsed_log_entries(session: AsyncSession) -> int:
+    """启动时自动修复历史入库但缺失时间戳（ts IS NULL）的 Squid / 带前置时间戳日志行。"""
+    from app.models.tasks import LogEntry
+    from app.services.parser import fallback_parse_line
+
+    rows = list(await session.scalars(select(LogEntry).where(LogEntry.ts.is_(None)).limit(50000)))
+    repaired = 0
+    for row in rows:
+        raw = row.raw_text or row.message
+        if not raw:
+            continue
+        parsed = fallback_parse_line(raw)
+        if parsed.ts is not None:
+            row.ts = parsed.ts
+            if parsed.is_parsed:
+                row.is_parsed = True
+                row.level = parsed.level
+                row.source = parsed.source
+                row.message = parsed.message[:20000]
+            repaired += 1
+    if repaired:
+        await session.commit()
+    return repaired

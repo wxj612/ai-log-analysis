@@ -167,6 +167,20 @@ def test_squid_access_parses_human_readable_and_iso_timestamps():
     assert entries[2].source == "10.16.16.112"
 
 
+def test_squid_fallback_works_even_under_other_rules():
+    # 即使日志源绑定的是 syslog / generic_iso8601 / logback_java，Squid 格式行也能自动识别时间戳、客户端 IP 与状态码级别
+    line = "2026-12-10 18:52:19.331  64978 10.18.13.22 TCP_TUNNEL/200 351 CONNECT feishu.doubao.com:443 - HIER_DIRECT/101.72.218.198 -"
+    for rule_code in ("syslog", "generic_iso8601", "nginx_access", "logback_java"):
+        parser = build(next(r for r in BUILTIN_RULES if r["code"] == rule_code))
+        entries = parser.parse(line)
+        assert len(entries) == 1
+        assert entries[0].is_parsed is True
+        assert entries[0].ts is not None
+        assert entries[0].ts.hour == 18 and entries[0].ts.minute == 52 and entries[0].ts.second == 19
+        assert entries[0].source == "10.18.13.22"
+        assert entries[0].message.startswith("TCP_TUNNEL/200")
+
+
 def test_squid_access_level_by_status():
     parser = build(next(r for r in BUILTIN_RULES if r["code"] == "squid_access"))
     ok = parser.parse(
